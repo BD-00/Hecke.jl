@@ -270,34 +270,40 @@ function class_group_p(F::Generic.AbsSimpleFunctionField)
   #Hecke.test_RRspace(RRCtx, J_fin, J_inf)
   #Hecke.test_RRmap(RRCtx)
 
+  #TODO: empty RR case
+
   #Compute generators of RR space over Fp, since cartier op is Fp-linear:
   gens = [c*g for g in RRCtx.RR_basis for c in Fp_basis]
 
   #Compute representation matrix of (id - cartier operator) w.r.t. Fp-basis of RR space
   #for row vectors, so x->x*Mrep
   B_im = [b - Hecke.cartier_operator(b) for b in gens]
-  Mrep = reduce(vcat, [preimage(RRCtx.map, a).v for a in B_im])
+
+  Mrep = reduce(vcat, [Hecke.to_Fp_row(preimage(RRCtx.map, a)) for a in B_im]) #TODO: ignore 0?
 
   #Compute right kernel (x*Mrep = 0)
   K = kernel(Mrep) #basis elements row-wise
 
   #Generators of kernel:
-  kernel_gens = K*gens
+  kernel_gens = change_base_ring(Fq, K)*gens
   V = vector_space(Fp, nrows(K))
 
   Hecke.test_kernel(kernel_gens) #test
 
   #disclog for elem in kernel using disclog in whole RR-space resp. F
   function disclog_kernel(a::Generic.AbsSimpleFunctionFieldElem, RRCtx, K)
-    a_v = preimage(RRCtx.map, a).v #elem in Fp-vectorspace of RR
+    a_v = Hecke.to_Fp_row(preimage(RRCtx.map, a)) #elem in Fp-vectorspace of RR
     u = solve(K, a_v) #a_v = u*K -> coordinates w.r.t. kernel basis
     return u
   end
 
   #test
   function test_disclog_kernel(kernel_gens, V, RRCtx, K)
+    println("run kernel test")
+    F = function_field(RRCtx.D)
+    Fq = defining_constant_field(F)
     v = collect(V)
-    kernel_elems = [(v[i].v*kernel_gens)[1] for i in 1:length(V)]
+    kernel_elems = [(change_base_ring(Fq, v[i].v)*kernel_gens)[1] for i in 1:length(V)]
     for i in 1:length(kernel_elems)
       @assert v[i].v == disclog_kernel(kernel_elems[i], RRCtx, K)
     end
@@ -323,6 +329,7 @@ function class_group_p(F::Generic.AbsSimpleFunctionField)
 
   #divisor of degree one:
   D_one = Hecke.divisor_of_degree_one(F)
+  @assert degree(D_one) == 1 #test
   #basis a_i for candidates a:
   candidates_ctx = Hecke.riemann_roch_space_with_ctx(genus(F)*p.d*D_one) #candidates for a
   #generators over Fp:
@@ -353,7 +360,7 @@ function class_group_p(F::Generic.AbsSimpleFunctionField)
     end
     max_deg = maximum(max_degs) + degree(common_den)
     t = gen(Rfin)
-    B = [t^i for i in 0:max_deg]
+    B = [t^i for i in 0:max_deg]#TODO: used?
     #express each a_i' - b * a_i in Fp_basis w.r.t. its coordinates
     fp_coordinates = Vector{FqFieldElem}[]
     for i in 1:len
@@ -369,9 +376,8 @@ function class_group_p(F::Generic.AbsSimpleFunctionField)
     fp_coordinate_matrix = matrix(Fp, fp_coordinates)
     #basis for coefficients of `a` satisfying p*D = a
     coeff_basis = kernel(fp_coordinate_matrix)
-    a = (F.(coeff_basis[1:1, :])*candidates_gens)[1]
-    #Da = divexact(divisor(a), p)
-    push!(p_torsion_basis, divisor(a))
+    a = (Fq.(coeff_basis[1:1, :])*candidates_gens)[1]
+    push!(p_torsion_basis, divexact(divisor(a), p.d))
   end
   return p_torsion_basis
 end
@@ -419,20 +425,21 @@ end
 function extract_fp_coefficients(z::FqPolyRingElem, degree_bound::Int)
   Fq = base_ring(parent(z))
   d = degree(z)
+  @assert d<=degree_bound #test?
   l = degree(Fq)
   if l == 1
     return vcat(collect(coefficients(z)), zeros(Fq, degree_bound-d))
   else
     Fp = base_field(Fq)
-    fp_coefficients = zeros(Fp, l*degree_bound)
+    fp_coefficients = zeros(Fp, l*(degree_bound+1))
     idx = 1
     for i in 0:d
-      z_i = coeff(z, i)
+      z_i = coeff(z, i) #in Fq
       if iszero(z_i)
         idx += l
       else
         for j in 0:l-1
-          fp_coeff = coeff(z_i, j)
+          fp_coeff = coeff(z_i, j) #in Fp
           if !iszero(fp_coeff)
             fp_coefficients[idx] = fp_coeff
           end
@@ -441,32 +448,54 @@ function extract_fp_coefficients(z::FqPolyRingElem, degree_bound::Int)
       end
     end
   end
-  @assert idx > l*degree_bound #test
   return fp_coefficients
 end
 
+#TODO: move and rename to nth_root?
 function AbstractAlgebra.divexact(D::Divisor, n)
   I, J = ideals(D)
+
+  assure_has_support(D)
 
   fin_supp = D.finite_support
   inf_supp = D.infinite_support
 
-  Inew = ideal(one(order(I)))
-  Jnew = ideal(one(order(J)))
+  Inew = ideal(order(I), one(order(I)))
+  Jnew = ideal(order(J), one(order(J)))
+
+  Dict_fin = Dict{Hecke.GenOrdIdl, Int}()
   for (p, e) in fin_supp
-
-
+    e_new = divexact(e, n)
+    Inew *= p^e_new
+    Dict_fin[p] = e_new
   end
-  Inew = prod([p^divexact(e, n) for (p, e) in fin_supp])
-  Jnew = prod([p^divexact(e, n) for (p, e) in inf_supp])
 
-  Dnew = Divisor(Inew, Jnew)
+  Dict_inf = Dict{Hecke.GenOrdIdl, Int}()
+  for (p, e) in inf_supp
+    e_new = divexact(e, n)
+    Jnew *= p^e_new
+    Dict_inf[p] = e_new
+  end
 
-  Dnew.finite_support = Dict((p, divexact(e, n)) for (p, e) in fin_supp)
-  Dnew.infinite_support = Dict((p, divexact(e, n)) for (p, e) in inf_supp)
+  Dnew = Divisor(fractional_ideal(Inew), fractional_ideal(Jnew))
+
+  Dnew.finite_support = Dict_fin
+  Dnew.infinite_support = Dict_inf
 
   return Dnew
 end
+
+function to_Fp_row(v::AbstractAlgebra.Generic.FreeModuleElem{FqFieldElem})::FqMatrix
+  V = parent(v)
+  Fq = base_ring(V)
+  l = degree(Fq)
+  if is_one(l)
+    return v.v
+  else
+    return matrix(base_field(Fq), 1, l*rank(V), [coeff(v_i, j) for v_i in v.v for j in 0:l-1])
+  end
+end
+#TODO: test with RR and both bases
 
 ################################################################################
 #
